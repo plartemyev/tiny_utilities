@@ -91,13 +91,17 @@ def test_caution_lists_zcode_token_when_enabled():
 
 
 def test_zcode_unit_renders_with_token():
-    from archinstaller.steps import ZCODE_WEB_PORT
+    from archinstaller.steps import ZCODE_TLS_PORT, ZCODE_WEB_PORT
     md = render(make_cfg(zcode=True, zcode_token="zctok32chars________________"))
     assert "Installing the zcode-web user service" in md
-    assert (f"ExecStart=/usr/bin/zcode --web --host 0.0.0.0"
+    assert (f"ExecStart=/usr/bin/zcode --web --host 127.0.0.1"
             f" --port {ZCODE_WEB_PORT} --no-open --token zctok32chars________________") in md
-    assert f"firewall-cmd --permanent --add-port={ZCODE_WEB_PORT}/tcp" in md
+    assert f"firewall-cmd --permanent --add-port={ZCODE_TLS_PORT}/tcp" in md
     assert "loginctl enable-linger" in md
+    assert "Preparing the local TLS CA and nginx configuration" in md
+    assert "Creating the local TLS CA and enabling the nginx TLS front" in md
+    assert "proxy_set_header Upgrade $http_upgrade" in md
+    assert "include /etc/nginx/conf.d/*.conf;" in md
 
 
 def test_virt_conditionals():
@@ -174,10 +178,32 @@ def test_graphical_conditionals():
 
 
 def test_opencode_unit_renders_with_password():
+    from archinstaller.steps import OPENCODE_TLS_PORT
     md = render(make_cfg(opencode=True, opencode_password="ocpw"))
     assert "Environment=OPENCODE_SERVER_PASSWORD=ocpw" in md
+    assert "ExecStart=/usr/bin/opencode serve --hostname 127.0.0.1" in md
     assert "loginctl enable-linger 'nameless'" in md
-    assert "sudo firewall-cmd --permanent --add-port=49374/tcp" in md
+    assert f"sudo firewall-cmd --permanent --add-port={OPENCODE_TLS_PORT}/tcp" in md
+    assert "proxy_pass http://127.0.0.1:49374" in md
+
+
+def test_tls_front_only_with_a_web_service():
+    plain = render(make_cfg())
+    assert "nginx" not in plain
+    assert "archinstaller-tls" not in plain
+    nginx_install = build_workbook(
+        make_cfg(opencode=True, opencode_password="ocpw"), passwords_embedded=True)
+    assert "Installing nginx for the TLS front" in nginx_install
+
+
+def test_nginx_conf_includes_only_enabled_servers():
+    from archinstaller.steps import nginx_tls_conf
+    zcode_only = nginx_tls_conf(opencode=False, zcode=True)
+    assert "listen 8443 ssl" in zcode_only and "listen 8444" not in zcode_only
+    opencode_only = nginx_tls_conf(opencode=True, zcode=False)
+    assert "listen 8444 ssl" in opencode_only and "listen 8443" not in opencode_only
+    both = nginx_tls_conf(opencode=True, zcode=True)
+    assert "listen 8443 ssl" in both and "listen 8444 ssl" in both
 
 
 def test_post_boot_uses_sudo_only_for_root_steps():

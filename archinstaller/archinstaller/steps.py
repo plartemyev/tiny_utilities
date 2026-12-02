@@ -79,13 +79,25 @@ SONICDE_KEY_ID = "3B87898C73F11DF5"
 # on a missing group.
 USER_GROUPS = "video,scanner,optical,kvm,sys,wheel,uucp,games"
 OPENCODE_PORT = 49374
+OPENCODE_TLS_PORT = 8444
 OPENCODE_UNIT_PATH = ".config/systemd/user/opencode.service"
 # zcode-web listens on the target; 8290 is unassigned by IANA, unprivileged,
 # below the Linux ephemeral range (32768-60999) and not claimed by popular
 # services (zcode's own default 3030 is a web-dev favorite and sits in the
 # busy 3xxx block).
 ZCODE_WEB_PORT = 8290
+ZCODE_TLS_PORT = 8443
 ZCODE_UNIT_PATH = ".config/systemd/user/zcode-web.service"
+# The opencode and zcode web UIs are plain HTTP on loopback; nginx terminates
+# TLS for the LAN with a per-install local CA. The CA is generated on the
+# target and also installed into the system trust store, so curl and other
+# system clients trust the certificate; browsers on client machines need the
+# CA imported once (the summary prints the copy command).
+TLS_DIR = "/etc/archinstaller-tls"
+TLS_CA_PATH = f"{TLS_DIR}/ca.crt"
+TLS_CERT_PATH = f"{TLS_DIR}/server.crt"
+TLS_KEY_PATH = f"{TLS_DIR}/server.key"
+TLS_NGINX_CONF = "/etc/nginx/conf.d/archinstaller-tls.conf"
 # On-target zcode build (archinstaller/zcode_build package data). The build
 # tree lands in the created user's home; the published packages live in
 # /var/cache/zcode-build/out — pacman's download sandbox (DownloadUser=alpm,
@@ -234,7 +246,7 @@ def opencode_unit(opencode_password: str) -> str:
         "",
         "[Service]",
         f"Environment=OPENCODE_SERVER_PASSWORD={opencode_password}",
-        f"ExecStart=/usr/bin/opencode serve --hostname 0.0.0.0 --port {OPENCODE_PORT}",
+        f"ExecStart=/usr/bin/opencode serve --hostname 127.0.0.1 --port {OPENCODE_PORT}",
         "Restart=on-failure",
         "",
         "[Install]",
@@ -246,9 +258,9 @@ def zcode_web_unit(zcode_token: str) -> str:
     """The zcode web service unit (user's draft, token + port filled in).
 
     The zcode runner spawns its HTTP/WebSocket backend with
-    ZCODE_SERVER_AUTH_TOKEN from --token; a non-loopback --host without a
-    token refuses to start, and --no-open keeps it from trying to launch a
-    browser on a headless system.
+    ZCODE_SERVER_AUTH_TOKEN from --token; the backend binds loopback and the
+    nginx TLS front exposes it on ZCODE_TLS_PORT, and --no-open keeps it
+    from trying to launch a browser on a headless system.
     """
     return "\n".join([
         "[Unit]",
@@ -260,13 +272,67 @@ def zcode_web_unit(zcode_token: str) -> str:
         # needs an explicit secret file (0600, 32-4096 bytes) or it refuses
         # to start (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE)
         "Environment=ZCODE_CREDENTIAL_SECRET_FILE=%h/.zcode/v2/credential-secret",
-        f"ExecStart=/usr/bin/zcode --web --host 0.0.0.0 --port {ZCODE_WEB_PORT}"
+        f"ExecStart=/usr/bin/zcode --web --host 127.0.0.1 --port {ZCODE_WEB_PORT}"
         f" --no-open --token {zcode_token}",
         "Restart=on-failure",
         "",
         "[Install]",
         "WantedBy=default.target",
     ]) + "\n"
+
+
+def nginx_tls_conf(opencode: bool, zcode: bool) -> str:
+    """nginx server blocks for the enabled web services.
+
+    Both backends speak plain HTTP on loopback; nginx terminates TLS for the
+    LAN. The WebSocket upgrade map and the long read/send timeouts are what
+    keep zcode's /ws connection and opencode's SSE streams alive behind the
+    proxy; buffering is off so streamed events are not held back.
+    """
+    def server(port: int, backend_port: int, name: str) -> list[str]:
+        return [
+            "server {",
+            f"    # {name}",
+            f"    listen {port} ssl;",
+            "    server_name _;",
+            f"    ssl_certificate {TLS_CERT_PATH};",
+            f"    ssl_certificate_key {TLS_KEY_PATH};",
+            "    ssl_protocols TLSv1.2 TLSv1.3;",
+            "    ssl_session_cache shared:archinstaller_tls:10m;",
+            "    ssl_session_timeout 1d;",
+            "    client_max_body_size 0;",
+            "",
+            "    location / {",
+            f"        proxy_pass http://127.0.0.1:{backend_port};",
+            "        proxy_http_version 1.1;",
+            "        proxy_set_header Upgrade $http_upgrade;",
+            "        proxy_set_header Connection $connection_upgrade;",
+            "        proxy_set_header Host $http_host;",
+            "        proxy_set_header X-Real-IP $remote_addr;",
+            "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+            "        proxy_set_header X-Forwarded-Proto $scheme;",
+            "        proxy_set_header X-Forwarded-Host $http_host;",
+            "        proxy_read_timeout 1d;",
+            "        proxy_send_timeout 1d;",
+            "        proxy_buffering off;",
+            "        proxy_request_buffering off;",
+            "    }",
+            "}",
+            "",
+        ]
+
+    lines = [
+        "map $http_upgrade $connection_upgrade {",
+        "    default upgrade;",
+        "    '' close;",
+        "}",
+        "",
+    ]
+    if zcode:
+        lines += server(ZCODE_TLS_PORT, ZCODE_WEB_PORT, "zcode web")
+    if opencode:
+        lines += server(OPENCODE_TLS_PORT, OPENCODE_PORT, "opencode web")
+    return "\n".join(lines)
 
 
 _ZCODE_BUILD_DIR = Path(__file__).parent / "zcode_build"
@@ -575,6 +641,20 @@ def _chroot_steps(cfg: InstallConfig) -> list[Step]:
                 "Requested with --opencode: the stage-two user service needs"
                 " the /usr/bin/opencode binary, which otherwise only ships"
                 " with --devel."
+            )),
+        )
+    if cfg.opencode or cfg.zcode:
+        steps.append(
+            Step("Installing nginx for the TLS front (long step)", (
+                "retry pacman -S --needed --noconfirm nginx openssl"
+                " ca-certificates-utils",
+            ), rationale=(
+                "The opencode and zcode web UIs are served over HTTPS on the"
+                " LAN: a local CA signs a certificate for this host, and nginx"
+                " terminates TLS and upgrades WebSockets. The backends bind"
+                " loopback only; openssl generates the CA and leaf, and"
+                " ca-certificates-utils provides update-ca-trust for the"
+                " system trust store."
             )),
         )
     if cfg.graphical:
@@ -928,14 +1008,11 @@ def post_boot_steps(username: str, hostname: str, timezone: str,
                 "opencode v2 protects the server with HTTP basic auth; without"
                 " OPENCODE_SERVER_PASSWORD it would generate a random password into the"
                 " journal on every start. The basic-auth username is hardcoded to"
-                " 'opencode' (as of 2.0.18). The start is queued with --no-block"
-                " because a blocking start can hold the SSH channel open; verify with"
-                " `systemctl --user is-active opencode.service`."
+                " 'opencode' (as of 2.0.18). The backend listens on loopback; the"
+                " nginx TLS front exposes it on the LAN. The start is queued with"
+                " --no-block because a blocking start can hold the SSH channel open;"
+                " verify with `systemctl --user is-active opencode.service`."
             ), context=POST_BOOT, id="opencode-service"),
-            Step(f"Opening port {OPENCODE_PORT} in firewalld", (
-                f"firewall-cmd --permanent --add-port={OPENCODE_PORT}/tcp",
-                "firewall-cmd --reload",
-            ), context=POST_BOOT, root=True),
         ])
     if zcode:
         assert zcode_token is not None
@@ -1045,19 +1122,66 @@ def post_boot_steps(username: str, hostname: str, timezone: str,
                 "systemctl --user start --no-block zcode-web.service",
             ), rationale=(
                 "zcode --web serves the browser workspace from the installed"
-                " package; listening on 0.0.0.0 requires a token (the runner"
-                " refuses to start otherwise), passed via --token and equivalent"
-                " to agent-level access, so the unit file is the secret here."
-                " Headless systems have no OS credential store, so the unit"
-                " points zcode at a generated secret file (regenerating it"
-                " would lose stored credentials). The start is queued with"
-                " --no-block because a blocking start can hold the SSH channel"
-                " open; verify with `systemctl --user is-active"
-                " zcode-web.service`."
+                " package; the backend listens on loopback and the nginx TLS"
+                " front exposes it on the LAN. The token is still passed via"
+                " --token and is equivalent to agent-level access, so the unit"
+                " file is the secret here. Headless systems have no OS"
+                " credential store, so the unit points zcode at a generated"
+                " secret file (regenerating it would lose stored credentials)."
+                " The start is queued with --no-block because a blocking start"
+                " can hold the SSH channel open; verify with"
+                " `systemctl --user is-active zcode-web.service`."
             ), context=POST_BOOT, id="zcode-service"),
-            Step(f"Opening port {ZCODE_WEB_PORT} in firewalld", (
-                f"firewall-cmd --permanent --add-port={ZCODE_WEB_PORT}/tcp",
-                "firewall-cmd --reload",
+        ])
+    if opencode or zcode:
+        tls_ports = ((ZCODE_TLS_PORT,) if zcode else ()) + \
+                    ((OPENCODE_TLS_PORT,) if opencode else ())
+        steps.extend([
+            Step("Preparing the local TLS CA and nginx configuration", (
+                "rm -rf $HOME/archinstaller-tls",
+                "install -d -m 700 $HOME/archinstaller-tls",
+                _heredoc("cat > $HOME/archinstaller-tls/ca.sh <<'TLS'",
+                         *shell_lines("tls-ca.sh"), "TLS"),
+                _heredoc("cat > $HOME/archinstaller-tls/nginx.conf <<'NGINX'",
+                         *nginx_tls_conf(opencode, zcode).splitlines(), "NGINX"),
+            ), rationale=(
+                "The local CA and the nginx reverse-proxy configuration are"
+                " generated for this host: the server certificate carries the"
+                " hostname and every global IPv4 address as SANs, so the same"
+                " URL works from the LAN and from localhost. The files are"
+                " staged in the user's home and installed root-owned by the"
+                " next step."
+            ), context=POST_BOOT),
+            Step("Creating the local TLS CA and enabling the nginx TLS front", (
+                "bash $HOME/archinstaller-tls/ca.sh",
+                f"install -Dm644 $HOME/archinstaller-tls/nginx.conf {TLS_NGINX_CONF}",
+                "rm -rf $HOME/archinstaller-tls",
+                # Arch's stock nginx.conf ships no conf.d include (only
+                # modules.d at the main context); add one inside http
+                # before the existing server block and assert it landed.
+                "grep -qF 'include /etc/nginx/conf.d/*.conf;' /etc/nginx/nginx.conf ||"
+                " sed -i '/^[[:space:]]*include[[:space:]]*mime\\.types;$/a\\"
+                "    include /etc/nginx/conf.d/*.conf;' /etc/nginx/nginx.conf",
+                "grep -qF 'include /etc/nginx/conf.d/*.conf;' /etc/nginx/nginx.conf",
+                "nginx -t",
+                "nginx -T | grep -q archinstaller-tls.conf",
+                "systemctl enable nginx.service",
+                "systemctl restart nginx.service",
+            ), rationale=(
+                "Creates the CA (kept across step re-runs; the leaf is reissued"
+                " with the current SANs), trusts the CA system-wide, installs the"
+                " nginx server blocks for the enabled services and restarts"
+                " nginx. WebSocket upgrades and long-lived SSE streams are"
+                " forwarded to the loopback backends; TLS ends here, so the"
+                " browsers get a secure context (crypto.subtle, clipboard,"
+                " service workers)."
+            ), context=POST_BOOT, root=True),
+            Step("Opening the TLS ports in firewalld", tuple(
+                [f"firewall-cmd --permanent --add-port={port}/tcp"
+                 for port in tls_ports] + ["firewall-cmd --reload"]
+            ), rationale=(
+                "Only the nginx TLS ports are reachable from the LAN; the"
+                " opencode/zcode backends listen on loopback."
             ), context=POST_BOOT, root=True),
         ])
     return steps

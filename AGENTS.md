@@ -5,16 +5,18 @@
   folder picker with `project.host-offline`; desktop unaffected). Since
   2026-11-17 the build carries assert-driven source patches
   (`patch_standalone_web.py` gates + storage parity + identity
-  presentation, `patch_coding_plan_auth.py` business-token reuse,
-  `patch_web_secure_context.py` uuidv7 in the command factory): the web
+  presentation, `patch_coding_plan_auth.py` business-token reuse): the web
   UI fully mirrors the desktop (same projects/tasks, creation works),
   CLI turns reach real models, and the browser composer send is E2E-VERIFIED
   (2026-11-18: createSession → sendText → model reply rendered; journal
   `sendConversationCommandV4 OK`). The former "v4 gateway drop" was actually
   client-side: `crypto.randomUUID` is undefined on plain-HTTP LAN origins
   (insecure context), so every createSession died in the browser before
-  any RPC — the fix swaps it for `uuidv7`. The nightly stops if upstream
-  moves the patched code (retire the patches once their fixes land). For
+  any RPC. The interim uuidv7 source patch was retired 2026-12-02: the
+  archinstaller nginx TLS front (local CA, HTTPS 8443) now provides a
+  secure context; plain-HTTP access is unsupported. The nightly stops if
+  upstream moves the remaining patched code (retire the patches once their
+  fixes land). For
   any future --web debugging: verify the upstream issue state first and
   use the README debug playbook (incl. the served-bundle console patch
   recipe) — do not re-derive the layer map from scratch.
@@ -155,6 +157,17 @@
       running process — `start` is a no-op on an active service, so a rewritten unit's new password gives
       HTTP 401 until a restart (hit during the manual stage-two replay); the tool's unit upload is
       follow-by-restart-safe because it runs before the first start;
+    - `--opencode`/`--zcode` serve their UIs through nginx TLS on the LAN (zcode `:8443` → `127.0.0.1:8290`,
+      opencode `:8444` → `127.0.0.1:49374`): the backends are loopback-only, a per-install local CA lives in
+      `/etc/archinstaller-tls/` (also anchored in `/etc/ca-certificates/trust-source/anchors/`), and the
+      summary prints the `scp`/import instructions; a reinstall regenerates the CA, so clients re-import it
+      (stage-two re-runs keep the CA and reissue only the leaf). Android Fennec 120+ imports user-installed
+      CAs from the Android user store automatically; older builds need Secret Settings → "Use third party CA
+      certificates". The nginx `map`/proxy blocks live in `/etc/nginx/conf.d/archinstaller-tls.conf`; keep
+      `Host $http_host`, `proxy_read_timeout 1d` and `proxy_buffering off` for zcode's `/ws` and opencode's
+      SSE streams. Arch's stock `/etc/nginx/nginx.conf` does NOT include `conf.d/` (only `modules.d/` at the
+      main context), so the step inserts `include /etc/nginx/conf.d/*.conf;` after `include mime.types;`
+      inside `http` and asserts it with `nginx -T` — `nginx -t` alone passes with the proxy file unloaded;
     - target matrix (verified `systemd-detect-virt` = `oracle` on a VirtualBox target): the hypervisor is detected in
       the live env before script generation (`oracle` → virtualbox-guest-utils/-nox per `--graphical`;
       `kvm`/`qemu` → `qemu-guest-agent` enabled; `vmware` → `open-vm-tools` on graphical installs;

@@ -152,6 +152,14 @@ _EXACT: dict[str, str] = {
         "Восстановление разрешения имён при его неработоспособности",
     "Installing the opencode user service":
         "Установка пользовательской службы opencode",
+    "Installing nginx for the TLS front (long step)":
+        "Установка nginx для TLS-фронта (длительный шаг)",
+    "Preparing the local TLS CA and nginx configuration":
+        "Подготовка локального TLS-УЦ и конфигурации nginx",
+    "Creating the local TLS CA and enabling the nginx TLS front":
+        "Создание локального TLS-УЦ и включение TLS-фронта nginx",
+    "Opening the TLS ports in firewalld":
+        "Открытие TLS-портов в firewalld",
 
     # -- install steps: rationales -------------------------------------------
     "A previous failed run can leave /mnt/new-root (plus its /boot ESP) mounted"
@@ -567,16 +575,18 @@ _EXACT: dict[str, str] = {
     "opencode v2 protects the server with HTTP basic auth; without"
     " OPENCODE_SERVER_PASSWORD it would generate a random password into the"
     " journal on every start. The basic-auth username is hardcoded to"
-    " 'opencode' (as of 2.0.18). The start is queued with --no-block"
-    " because a blocking start can hold the SSH channel open; verify with"
-    " `systemctl --user is-active opencode.service`.":
+    " 'opencode' (as of 2.0.18). The backend listens on loopback; the"
+    " nginx TLS front exposes it on the LAN. The start is queued with"
+    " --no-block because a blocking start can hold the SSH channel open;"
+    " verify with `systemctl --user is-active opencode.service`.":
         "opencode v2 защищает сервер базовой HTTP-аутентификацией; без"
         " OPENCODE_SERVER_PASSWORD при каждом запуске генерировался бы"
         " случайный пароль, попадающий в журнал. Имя пользователя basic-auth"
-        " жёстко задано как «opencode» (по состоянию на 2.0.18). Запуск"
-        " ставится в очередь с --no-block, поскольку блокирующий запуск способен"
-        " удерживать канал SSH открытым; проверка выполняется командой"
-        " `systemctl --user is-active opencode.service`.",
+        " жёстко задано как «opencode» (по состоянию на 2.0.18). Сервер"
+        " слушает только loopback; TLS-фронт nginx открывает его в локальной"
+        " сети. Запуск ставится в очередь с --no-block, поскольку блокирующий"
+        " запуск способен удерживать канал SSH открытым; проверка выполняется"
+        " командой `systemctl --user is-active opencode.service`.",
 
     "The zcode packages are built on this machine from upstream"
     " (telemetry stripped): makepkg/base-devel for packaging, python"
@@ -647,25 +657,71 @@ _EXACT: dict[str, str] = {
         " -u zcode-update.service.",
 
     "zcode --web serves the browser workspace from the installed"
-    " package; listening on 0.0.0.0 requires a token (the runner"
-    " refuses to start otherwise), passed via --token and equivalent"
-    " to agent-level access, so the unit file is the secret here."
-    " Headless systems have no OS credential store, so the unit"
-    " points zcode at a generated secret file (regenerating it"
-    " would lose stored credentials). The start is queued with"
-    " --no-block because a blocking start can hold the SSH channel"
-    " open; verify with `systemctl --user is-active"
-    " zcode-web.service`.":
+    " package; the backend listens on loopback and the nginx TLS"
+    " front exposes it on the LAN. The token is still passed via"
+    " --token and is equivalent to agent-level access, so the unit"
+    " file is the secret here. Headless systems have no OS"
+    " credential store, so the unit points zcode at a generated"
+    " secret file (regenerating it would lose stored credentials)."
+    " The start is queued with --no-block because a blocking start"
+    " can hold the SSH channel open; verify with"
+    " `systemctl --user is-active zcode-web.service`.":
         "zcode --web отдаёт браузерную рабочую среду из установленного пакета;"
-        " прослушивание 0.0.0.0 требует токен (иначе запуск невозможен),"
-        " передаваемый через --token и эквивалентный доступу уровня агента,"
-        " поэтому файл юнита здесь и есть секрет. На безголовых системах нет"
-        " хранилища секретов ОС, поэтому юнит указывает zcode на"
-        " сгенерированный файл секрета (его перегенерация приведёт к потере"
-        " сохранённых учётных данных). Запуск ставится в очередь"
-        " с --no-block, поскольку блокирующий запуск способен удерживать канал"
-        " SSH открытым; проверка выполняется командой `systemctl --user"
-        " is-active zcode-web.service`.",
+        " сервер слушает только loopback, а TLS-фронт nginx открывает его"
+        " в локальной сети. Токен по-прежнему передаётся через --token и"
+        " эквивалентен доступу уровня агента, поэтому файл юнита здесь и есть"
+        " секрет. На безголовых системах нет хранилища секретов ОС, поэтому"
+        " юнит указывает zcode на сгенерированный файл секрета (его"
+        " перегенерация приведёт к потере сохранённых учётных данных). Запуск"
+        " ставится в очередь с --no-block, поскольку блокирующий запуск"
+        " способен удерживать канал SSH открытым; проверка выполняется"
+        " командой `systemctl --user is-active zcode-web.service`.",
+
+    "The opencode and zcode web UIs are served over HTTPS on the"
+    " LAN: a local CA signs a certificate for this host, and nginx"
+    " terminates TLS and upgrades WebSockets. The backends bind"
+    " loopback only; openssl generates the CA and leaf, and"
+    " ca-certificates-utils provides update-ca-trust for the"
+    " system trust store.":
+        "Веб-интерфейсы opencode и zcode отдаются по HTTPS в локальной"
+        " сети: локальный УЦ подписывает сертификат для этого узла, а nginx"
+        " завершает TLS и проксирует обновление WebSocket. Сами службы"
+        " слушают только loopback; openssl создаёт УЦ и листовой сертификат,"
+        " а ca-certificates-utils предоставляет update-ca-trust для"
+        " системного хранилища доверия.",
+
+    "The local CA and the nginx reverse-proxy configuration are"
+    " generated for this host: the server certificate carries the"
+    " hostname and every global IPv4 address as SANs, so the same"
+    " URL works from the LAN and from localhost. The files are"
+    " staged in the user's home and installed root-owned by the"
+    " next step.":
+        "Локальный УЦ и конфигурация обратного прокси nginx формируются для"
+        " этого узла: сертификат сервера содержит имя узла и все глобальные"
+        " IPv4-адреса в SAN, поэтому один и тот же URL работает и из"
+        " локальной сети, и с localhost. Файлы подготавливаются в домашнем"
+        " каталоге пользователя и устанавливаются с правами root следующим"
+        " шагом.",
+
+    "Creates the CA (kept across step re-runs; the leaf is reissued"
+    " with the current SANs), trusts the CA system-wide, installs the"
+    " nginx server blocks for the enabled services and restarts"
+    " nginx. WebSocket upgrades and long-lived SSE streams are"
+    " forwarded to the loopback backends; TLS ends here, so the"
+    " browsers get a secure context (crypto.subtle, clipboard,"
+    " service workers).":
+        "Создаёт УЦ (сохраняется между повторными запусками шага; листовой"
+        " сертификат перевыпускается с актуальными SAN), добавляет УЦ в"
+        " системное хранилище доверия, устанавливает блоки server nginx для"
+        " включённых служб и перезапускает nginx. Обновление WebSocket и"
+        " длительные потоки SSE проксируются на loopback-службы; TLS"
+        " завершается здесь, поэтому браузеры получают защищённый контекст"
+        " (crypto.subtle, буфер обмена, service workers).",
+
+    "Only the nginx TLS ports are reachable from the LAN; the"
+    " opencode/zcode backends listen on loopback.":
+        "Из локальной сети доступны только TLS-порты nginx; службы"
+        " opencode/zcode слушают только loopback.",
 
     # -- provision workbook prose --------------------------------------------
     "Boot the VM. At the systemd-boot menu press `e`, append"

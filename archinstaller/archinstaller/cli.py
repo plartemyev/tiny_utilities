@@ -40,8 +40,9 @@ from archinstaller.ssh import (
 )
 from archinstaller.steps import (
     DNS_FALLBACK_WORKER,
-    OPENCODE_PORT,
-    ZCODE_WEB_PORT,
+    OPENCODE_TLS_PORT,
+    TLS_CA_PATH,
+    ZCODE_TLS_PORT,
     post_boot_steps,
     zcode_build_payload,
 )
@@ -160,13 +161,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="also install the development package lists (console development; "
                              "graphical development too when --graphical is set)")
     common.add_argument("--opencode", action="store_true",
-                        help="also deploy the opencode web server as a systemd user service on "
-                             f"port {OPENCODE_PORT} (opens the port in firewalld)")
+                        help="also deploy the opencode web server as a systemd user service "
+                             "behind nginx TLS with a local CA "
+                             f"(https://<target>:{OPENCODE_TLS_PORT}; opens the port in firewalld)")
     common.add_argument("--zcode", action="store_true",
                         help="also build zcode on the target itself (telemetry-stripped"
                              " upstream build into a local pacman repository; the"
                              " desktop app additionally with --graphical) and start its"
-                             f" web service on port {ZCODE_WEB_PORT}; a nightly timer"
+                             " web service behind nginx TLS with a local CA "
+                             f"(https://<target>:{ZCODE_TLS_PORT}); a nightly timer"
                              " rebuilds, so pacman -Syu keeps zcode current")
     common.add_argument("--local-mirror", "--local_mirror", nargs="?", const=True, default=False,
                         help="point pacman at the local arch-cache-mirror for both the live "
@@ -1192,6 +1195,13 @@ def _print_summary(conn: SshConnection, args: argparse.Namespace, hostname: str,
         key_code, public_key = run_capture(conn.client, "cat $HOME/.ssh/id_ed25519.pub")
         if key_code != 0:
             sys.exit("failed to read the newly generated public key on the target")
+        ca_fp_code, ca_fp = (1, "")
+        if opencode_password is not None or zcode_token is not None:
+            ca_fp_code, ca_fp = run_capture(
+                conn.client,
+                f"openssl x509 -in {TLS_CA_PATH} -noout -fingerprint -sha256"
+                " 2>/dev/null | cut -d= -f2",
+            )
         interfaces = [
             f"{fields[1]} {fields[3]}"
             for fields in (line.split() for line in private.splitlines())
@@ -1215,13 +1225,24 @@ def _print_summary(conn: SshConnection, args: argparse.Namespace, hostname: str,
         print("New SSH key:    $HOME/.ssh/id_ed25519 (ed25519, empty passphrase)")
         print(f"Public key:\n{public_key.strip()}")
         if opencode_password is not None:
-            print(f"opencode web:   http://{args.target}:{OPENCODE_PORT}")
+            print(f"opencode web:   https://{args.target}:{OPENCODE_TLS_PORT} (local CA)")
             print(f"opencode user:  {OPENCODE_WEB_USER}")
             print(f"opencode pass:  {opencode_password}")
         if zcode_token is not None:
-            print(f"zcode web:      http://{args.target}:{ZCODE_WEB_PORT}/"
-                  f"?token={zcode_token}")
+            print(f"zcode web:      https://{args.target}:{ZCODE_TLS_PORT}/"
+                  f"?token={zcode_token} (local CA)")
             print(f"zcode token:    {zcode_token}")
+        if opencode_password is not None or zcode_token is not None:
+            jump = f"-J {args.jump_host} " if getattr(args, "jump_host", None) else ""
+            print(f"{'TLS CA:':<16}{TLS_CA_PATH} (per-install; re-import after a reinstall)")
+            if ca_fp_code == 0 and ca_fp.strip():
+                print(f"{'TLS CA SHA256:':<16}{ca_fp.strip()}")
+            print(f"{'CA copy:':<16}scp {jump}{args.username}@{args.target}:{TLS_CA_PATH} .")
+            print(f"{'CA import:':<16}Firefox: Settings -> Certificates -> Authorities -> Import;")
+            print("                Android: Settings -> Security -> Install a certificate ->")
+            print("                CA certificate (Fennec/Chrome); iOS: install the profile,")
+            print("                then enable it in Settings -> About -> Certificate Trust")
+            print("                Settings. Linux Firefox imports the CA manually.")
         print(f"Connect with:\n    {jump_note}")
     except Exception as e:
         print(f"Final result gathering error {e}: {traceback.format_exc()}")

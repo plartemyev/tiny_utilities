@@ -71,12 +71,38 @@ def test_zcode_flag_generates_urlsafe_token():
     assert re.fullmatch(r"[A-Za-z0-9_-]{32}", zcode_token)
 
 
+def test_summary_prints_https_and_ca_import(monkeypatch, capsys):
+    def fake_capture(_client, command, **_kwargs):
+        if command.startswith("ip -4 -o addr"):
+            return 0, "2: eth0    inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0"
+        if "ifconfig.me" in command:
+            return 1, ""
+        if "id_ed25519.pub" in command:
+            return 0, "ssh-ed25519 AAAA test"
+        if "fingerprint" in command:
+            return 0, "AA:BB:CC"
+        return 1, ""
+
+    monkeypatch.setattr(cli, "run_capture", fake_capture)
+    cli._print_summary(LIVE_CONN, make_args(target="192.168.1.5"), "arch-host", [],
+                       opencode_password="pw", zcode_token="tok")
+    out = capsys.readouterr().out
+    assert "opencode web:   https://192.168.1.5:8444" in out
+    assert "zcode web:      https://192.168.1.5:8443/?token=tok" in out
+    assert "TLS CA:         /etc/archinstaller-tls/ca.crt" in out
+    assert "TLS CA SHA256:  AA:BB:CC" in out
+    assert "CA import:      Firefox:" in out
+    assert "Android: Settings -> Security" in out
+    assert "http://192.168.1.5:49374" not in out
+    assert "http://192.168.1.5:8290" not in out
+
+
 def test_opencode_unit_contents():
     from archinstaller.steps import OPENCODE_PORT, opencode_unit
     unit = opencode_unit("secret01")
     assert "OPENCODE_SERVER_USERNAME" not in unit
     assert "Environment=OPENCODE_SERVER_PASSWORD=secret01" in unit
-    assert f"ExecStart=/usr/bin/opencode serve --hostname 0.0.0.0 --port {OPENCODE_PORT}" in unit
+    assert f"ExecStart=/usr/bin/opencode serve --hostname 127.0.0.1 --port {OPENCODE_PORT}" in unit
     assert "WantedBy=default.target" in unit
 
 
@@ -85,7 +111,7 @@ def test_zcode_unit_contents():
     unit = zcode_web_unit("tok_abc123-_")
     assert "[Unit]" in unit and "Description=ZCode web (LAN, token auth)" in unit
     assert "After=network-online.target" in unit
-    assert (f"ExecStart=/usr/bin/zcode --web --host 0.0.0.0 --port {ZCODE_WEB_PORT}"
+    assert (f"ExecStart=/usr/bin/zcode --web --host 127.0.0.1 --port {ZCODE_WEB_PORT}"
             " --no-open --token tok_abc123-_" in unit)
     assert "ZCODE_CREDENTIAL_SECRET_FILE=" in unit  # headless credential store
     assert "Restart=on-failure" in unit

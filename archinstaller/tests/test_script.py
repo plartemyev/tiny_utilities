@@ -334,11 +334,33 @@ def test_opencode_flag_installs_the_binary_without_devel():
     plain = build_install_script(make_cfg(opencode=True, opencode_password="pw"))
     assert "Installing opencode" in plain
     assert "noconfirm opencode\n" in plain
+    assert "Installing nginx for the TLS front" in plain
+    assert "noconfirm nginx openssl ca-certificates-utils" in plain
 
     devel = build_install_script(make_cfg(devel=True, opencode=True,
                                           opencode_password="pw"))
     assert "Installing opencode" not in devel  # ships with the devel list
     assert "opencode" in devel  # CONSOLE_DEVEL_PACKAGES carries the binary
+    assert "Installing nginx for the TLS front" in devel
+
+
+def test_tls_front_packages_only_with_a_web_service():
+    assert "Installing nginx for the TLS front" not in build_install_script(make_cfg())
+    zcode = build_install_script(make_cfg(zcode=True, zcode_token="tok"))
+    assert "Installing nginx for the TLS front" in zcode
+
+
+def test_tls_ca_script_syntax_and_anchors():
+    import subprocess
+    from pathlib import Path
+
+    script = Path(__file__).parents[1] / "archinstaller" / "shell" / "tls-ca.sh"
+    result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    text = script.read_text(encoding="utf-8")
+    assert "subjectAltName=%s" in text
+    assert "/etc/ca-certificates/trust-source/anchors" in text
+    assert "update-ca-trust" in text
 
 
 def test_zcode_build_stages_stay_out_of_chroot():

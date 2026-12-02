@@ -40,12 +40,19 @@ the same run as a copy-paste markdown runbook. Both render from one step model
   balloon-friendly memory sysctls, ACPI power button wired to a clean
   shutdown, screen locking off on VM desktops (physical machines keep it).
 - **Optional opencode web server** as a systemd user service with its own
-  generated password and firewalled port.
+  generated password, behind a local-CA nginx TLS front (HTTPS + WebSocket
+  upgrade on port 8444).
 - **Optional ZCode** (`--zcode`): built **on the target itself** from
   zai-org/ZCode with the telemetry surface stripped — CLI/TUI plus the web
-  service as a systemd user unit (token auth), and the desktop app on
-  graphical installs; a nightly rebuild timer keeps the local package
-  repository current, so plain `pacman -Syu` picks up updates.
+  service as a systemd user unit (token auth) behind the same local-CA nginx
+  TLS front (port 8443), and the desktop app on graphical installs; a nightly
+  rebuild timer keeps the local package repository current, so plain
+  `pacman -Syu` picks up updates.
+- **LAN web UIs in a secure context**: the opencode and zcode backends bind
+  loopback; nginx terminates TLS with a per-install local CA, so browsers get
+  WebCrypto, clipboard and service-worker APIs instead of the plain-HTTP
+  insecure-context restrictions. The final summary prints the CA import
+  instructions.
 
 ## Scenarios
 
@@ -110,8 +117,9 @@ cache hits instead of public-mirror downloads.
 5. Stage two over SSH, authenticating with the private key that matches
    `--ssh-pubkey` (literal-key runs fall back to your agent/default keys):
    wait for the target (with a /24 hostname-scan fallback), `resolv.conf`
-   stub + DNS repair, timezone, user keypair, opencode service, then the
-   final summary; the state file is deleted.
+   stub + DNS repair, timezone, user keypair, opencode/zcode services, the
+   local CA + nginx TLS front, then the final summary; the state file is
+   deleted.
 
 Guest adaptation by detected hypervisor:
 
@@ -148,8 +156,8 @@ System configuration — shared by `install` and `workbook`:
 | `--root-password`, `--user-password` | generated, printed in the summary | credentials for the installed system |
 | `--graphical` | off | Xlibre + Sonic DE desktop; see *Graphical installs* below |
 | `--devel` | off | append the development package lists (console always; graphical too with `--graphical`); the docker daemon is installed explicitly and `docker.service` enabled |
-| `--opencode` | off | deploy the opencode web service; see *opencode service* below |
-| `--zcode` | off | build ZCode on the target (telemetry-stripped) + its web service; see *ZCode* below |
+| `--opencode` | off | deploy the opencode web service behind nginx TLS with a local CA (port 8444); see *opencode service* below |
+| `--zcode` | off | build ZCode on the target (telemetry-stripped) + its web service behind nginx TLS with a local CA (port 8443); see *ZCode* below |
 | `--local-mirror` | off | pacman via the LAN cache mirror — bare flag derives the host address, or pass a custom base URL (`--local-mirror http://192.168.1.15:8282`, expanded internally with `/$repo/os/$arch`); see *local mirror* below |
 | `--virt` | probe | pin `none\|kvm\|qemu\|oracle\|vmware\|microsoft` instead of probing |
 | `--discard` | probe (off in workbook mode) | force TRIM/discard enablement |
@@ -346,11 +354,13 @@ fails the install.
 
 After the first boot the tool enables `loginctl enable-linger` for the user,
 installs `~/.config/systemd/user/opencode.service` running
-`opencode serve --hostname 0.0.0.0 --port 49374` with a separately generated
-`OPENCODE_SERVER_PASSWORD`, starts it (`--no-block` + `is-active` polling) and
-opens the port in firewalld. opencode v2 protects the server with HTTP basic
-auth and hardcodes the username to `opencode`; the summary prints the web
-address, username and password.
+`opencode serve --hostname 127.0.0.1 --port 49374` with a separately generated
+`OPENCODE_SERVER_PASSWORD` and starts it (`--no-block` + `is-active` polling).
+The backend is loopback-only; the shared nginx TLS front exposes it on
+`https://<target>:8444` with WebSocket/SSE passthrough. opencode v2 protects
+the server with HTTP basic auth and hardcodes the username to `opencode`; the
+summary prints the HTTPS address, username, password and the local-CA import
+instructions.
 
 ## ZCode (`--zcode`)
 
@@ -385,17 +395,62 @@ What the flag does on the target (stage two, over SSH):
   tag is already built and the build scripts are unchanged, so quiet
   nights cost nothing; logs in `journalctl --user -u zcode-update`;
 - deploys `~/.config/systemd/user/zcode-web.service` running
-  `zcode --web --host 0.0.0.0 --port 8290 --no-open --token <token>`
+  `zcode --web --host 127.0.0.1 --port 8290 --no-open --token <token>`
   with a token equivalent to `openssl rand -base64 24 | tr '/+' '_-'`
   (32 URL-safe chars; generated host-side, stored in the state file,
   printed in the summary), started with `--no-block` + `is-active`
-  polling, and port 8290 opened in firewalld — the same service path as
+  polling; the backend is loopback-only and the shared nginx TLS front
+  exposes it on `https://<target>:8443` — the same service path as
   opencode. The token equals agent-level access — the URL in the summary
   already carries it as `?token=...`.
 
 Manual runs / pinning on the target: `~/zcode-build/build.sh` rebuilds on
 demand (`ZCODE_REF=<tag>` pins a release, `ZCODE_DESKTOP=1` includes the
 desktop app), then `pacman -Syu` installs the result.
+
+## TLS front (opencode and zcode)
+
+Both web services bind loopback; one nginx instance terminates TLS for the
+LAN and forwards WebSocket upgrades and SSE streams. `--opencode` and/or
+`--zcode` install `nginx`, `openssl` and `ca-certificates-utils`, generate a
+local CA and a server certificate on the target, trust the CA in the system
+store, and enable `nginx.service`:
+
+| Service | Backend | HTTPS |
+|---|---|---|
+| opencode | `127.0.0.1:49374` | `https://<target>:8444` |
+| zcode | `127.0.0.1:8290` | `https://<target>:8443` |
+
+Only the nginx TLS ports are opened in firewalld. The certificate carries the
+hostname, `<hostname>.local`, `localhost`, `127.0.0.1` and every global IPv4
+address as SANs, so the address used in the summary matches. Files live in
+`/etc/archinstaller-tls/` (`ca.crt`, `ca.key` 0600, `server.crt`,
+`server.key` 0600); the CA is also installed as
+`/etc/ca-certificates/trust-source/anchors/archinstaller-<hostname>-ca.crt`
+and `update-ca-trust` runs, so curl and other system clients trust it.
+Arch's stock `/etc/nginx/nginx.conf` does not include `conf.d/` (only
+`modules.d/` at the main context), so the installer adds
+`include /etc/nginx/conf.d/*.conf;` inside `http` before enabling nginx and
+verifies it with `nginx -T`.
+
+Clients need the CA once (the summary prints the exact `scp` command and the
+SHA-256 fingerprint):
+
+- **Firefox**: Settings → Privacy & Security → Certificates → View
+  Certificates → Authorities → Import, check "Trust this CA to identify
+  websites". Desktop Firefox on Linux uses its own NSS store; Windows/macOS
+  pick up user-installed OS roots automatically.
+- **Android (Fennec/Chrome)**: Settings → Security → Encryption &
+  credentials → Install a certificate → CA certificate. Firefox 120+ imports
+  user-added CAs by default; on older builds enable Settings → About Firefox
+  (tap the logo five times) → Secret Settings → "Use third party CA
+  certificates".
+- **iOS**: install the profile, then Settings → About → Certificate Trust
+  Settings → enable full trust.
+
+The CA is generated per install: reinstalling the target creates a new one, so
+re-import it and remove the old anchor on clients. Stage-two re-runs reissue
+the leaf from the same CA, so clients do not change.
 
 ## Workbook (`workbook`)
 
