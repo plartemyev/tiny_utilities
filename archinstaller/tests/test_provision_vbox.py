@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from archinstaller import provision
 from archinstaller import provision_vbox
 from archinstaller.vbox import VboxError
@@ -9,6 +11,16 @@ IPAddress:       192.168.56.1
 NetworkMask:     255.255.255.0
 Status:          Down
 VBoxNetworkName: HostInterfaceNetworking-vboxnet0
+
+"""
+
+WINDOWS_HOSTONLY_LISTING = """Name:            VirtualBox Host-Only Ethernet Adapter
+GUID:            4f33e50a-16c5-4a4b-8000-0a0027000001
+DHCP:            Disabled
+IPAddress:       192.168.56.1
+NetworkMask:     255.255.255.0
+Status:          Up
+VBoxNetworkName: HostInterfaceNetworking-VirtualBox Host-Only Ethernet Adapter
 
 """
 
@@ -151,6 +163,92 @@ def test_provision_refuses_an_existing_vm_name(monkeypatch):
     except VboxError:
         return
     raise AssertionError("expected VboxError for an existing VM name")
+
+
+def test_provision_rides_an_existing_windows_hostonly_adapter(monkeypatch):
+    # Windows names its host-only adapters "VirtualBox Host-Only Ethernet
+    # Adapter" (vboxnet0 is Linux/macOS): discovery must use the existing
+    # default adapter at 192.168.56.1 instead of creating a second one
+    # that could not even take that address
+    commands = []
+    patch_happy_path(monkeypatch, commands)
+
+    def fake_run(*args):
+        if args[:2] == ("list", "hostonlyifs"):
+            return WINDOWS_HOSTONLY_LISTING
+        if args[:2] == ("list", "dhcpservers"):
+            return ("NetworkName:    HostInterfaceNetworking-VirtualBox"
+                    " Host-Only Ethernet Adapter\nDhcpd IP:"
+                    " 192.168.56.100\nLowerIPAddress: 192.168.56.101\n"
+                    "UpperIPAddress: 192.168.56.254\nNetworkMask:"
+                    " 255.255.255.0\nEnabled:        Yes\n\n")
+        if args[:2] == ("list", "systemproperties"):
+            return "Default machine folder: C:\\Users\\u\\VirtualBox VMs\n"
+        if args[0] == "showvminfo":
+            return 'macaddress1="0800271EAE7F"\nmacaddress2="080027999999"\n'
+        commands.append(args)
+        return ""
+
+    monkeypatch.setattr(provision_vbox.vbox, "_run", fake_run)
+    provision_vbox.provision("testvm", disk_size_gib=45, ram_gib=4, cores=2,
+                             iso_path="C:/iso/arch.iso", graphical=False)
+    assert not any(args[:2] == ("hostonlyif", "create") for args in commands)
+    modify = " ".join(a for args in commands if args[0] == "modifyvm" for a in args)
+    assert "--host-only-adapter2 VirtualBox Host-Only Ethernet Adapter" in modify
+    binding = [line for line in (" ".join(args) for args in commands)
+               if "dhcpserver" in line]
+    assert any("--network HostInterfaceNetworking-VirtualBox Host-Only"
+               " Ethernet Adapter" in line for line in binding)
+
+
+def test_default_hostonly_iface_prefers_the_gateway_address():
+    listing = HOSTONLY_LISTING + """Name:            VirtualBox Host-Only Ethernet Adapter #2
+GUID:            4f33e50a-16c5-4a4b-8000-0a0027000002
+DHCP:            Disabled
+IPAddress:       192.168.56.7
+NetworkMask:     255.255.255.0
+Status:          Up
+
+"""
+    found = provision_vbox._default_hostonly_iface(listing)
+    assert found == ("vboxnet0", "192.168.56.1", "255.255.255.0")
+
+
+def test_default_hostonly_iface_takes_the_first_adapter_on_the_default_subnet():
+    listing = WINDOWS_HOSTONLY_LISTING.replace("IPAddress:       192.168.56.1",
+                                               "IPAddress:       192.168.56.7")
+    found = provision_vbox._default_hostonly_iface(listing)
+    assert found == ("VirtualBox Host-Only Ethernet Adapter", "192.168.56.7",
+                     "255.255.255.0")
+
+
+def test_default_hostonly_iface_ignores_foreign_subnets_and_addressless_blocks():
+    listing = """Name:            Ethernet
+IPAddress:       192.168.1.10
+NetworkMask:     255.255.255.0
+
+Name:            NotUpYet
+IPAddress:
+NetworkMask:     255.255.255.0
+
+"""
+    assert provision_vbox._default_hostonly_iface(listing) == (None, "", "")
+
+
+def test_address_in_use_uses_platform_ping_flags(monkeypatch):
+    called = {}
+
+    def fake_run(command, **kwargs):
+        called["command"] = command
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(provision_vbox.subprocess, "run", fake_run)
+    monkeypatch.setattr(provision_vbox.sys, "platform", "win32")
+    assert provision_vbox._address_in_use("192.168.56.50") is False
+    assert called["command"] == ["ping", "-n", "1", "-w", "1000", "192.168.56.50"]
+    monkeypatch.setattr(provision_vbox.sys, "platform", "linux")
+    assert provision_vbox._address_in_use("192.168.56.51") is False
+    assert called["command"] == ["ping", "-c", "1", "-W", "1", "192.168.56.51"]
 
 
 def test_finalize_stops_ejects_and_boots_disk(monkeypatch):

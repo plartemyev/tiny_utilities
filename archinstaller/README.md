@@ -88,12 +88,75 @@ cache hits instead of public-mirror downloads.
 - The /24 fallback scan (see *Two-stage runs and recovery* below) probes 254
   addresses; use `--no-subnet-scan` where that is unwelcome (it never runs
   with a jump host or a non-IPv4 target).
-- `--provision vbox`: VirtualBox on this host (Extension Pack optional, for
-  USB 3.0); `--provision libvirt`: `virsh` with access to `qemu:///system`.
+- `--provision vbox`: VirtualBox on this host — Linux, macOS or Windows
+  (see *Windows host support* below); Extension Pack optional, for
+  USB 3.0. `--provision libvirt`: `virsh` with access to `qemu:///system`
+  (Linux only).
 - `--local-mirror`: the `arch-cache-mirror` container reachable from the
   target (bare flag: on this host at the derived address; or any mirror
   base URL passed to the flag); verified via `/healthz` before anything
   destructive.
+
+## Windows host support
+
+Windows is a supported host platform for the VirtualBox paths: `install
+--provision vbox`, `install --target … --vbox-vm NAME`, `resume` and
+`workbook` all run from a Windows host. `--provision libvirt` stays
+Linux-only (`virsh`/`qemu:///system`).
+
+Prerequisites:
+
+- Python ≥ 3.13 + poetry (`poetry install`; runtime dependency: paramiko).
+- VirtualBox. `VBoxManage` is looked up on `PATH` first; on Windows the
+  installer directory is probed automatically (`VBOX_MSI_INSTALL_PATH`,
+  then `Program Files\Oracle\VirtualBox`), and the
+  `ARCHINSTALLER_VBOX_MANAGE` environment variable overrides everything.
+- A passphrase-protected `--ssh-pubkey` key needs an ssh agent: on Windows
+  that is the **OpenSSH Agent service** (paramiko talks to its named pipe;
+  `SSH_AUTH_SOCK` does not exist there). Unencrypted keys need nothing.
+- The OpenSSH *client* (an optional Windows feature) enables the automatic
+  `known_hosts` cleanup; its absence is tolerated.
+
+SSH keys:
+
+- Install the **OpenSSH Client** optional feature — it ships `ssh-keygen`,
+  `ssh-add` and the agent service (preinstalled on current Windows 10/11):
+  Settings → Optional features, or from an elevated prompt
+  `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`.
+- Create the key pair in PowerShell: `ssh-keygen -t ed25519`, accept the
+  default location — that is exactly the `~/.ssh/id_ed25519.pub` default
+  this tool expects (`~` = `%USERPROFILE%`). Keys in the user profile need
+  no `chmod` equivalent; existing PuTTY `.ppk` files must be exported first
+  (PuTTYgen → Conversions → *Export OpenSSH key*).
+- A passphrase-protected key needs the agent service running when stage two
+  reconnects (the service is disabled by default):
+
+  ```powershell
+  Set-Service ssh-agent -StartupType Automatic
+  Start-Service ssh-agent
+  ssh-add $HOME\.ssh\id_ed25519
+  ```
+
+  Verify with `ssh-add -l`. Unencrypted keys need no agent.
+
+Handled automatically on Windows: host-only adapter naming (an existing
+"VirtualBox Host-Only Ethernet Adapter" on `192.168.56.x` is reused
+instead of creating a second adapter that could not take `192.168.56.1`),
+`ping` flags of the address-availability probe, the `netsh` firewall hint
+for the fast mirror path, UTF-8 decoding of `VBoxManage` output
+(non-ASCII VM names/paths survive the locale codepage), and case
+differences in recorded `.iso` attachment paths.
+
+Caveats:
+
+- The `0600` file modes on `archinstaller-state-<hostname>.json` (it holds
+  the passwords) and on `--with-passwords` workbooks have no NTFS
+  equivalent — restrict them with ACLs instead.
+- `hostonlyif create` / `hostonlyif ipconfig` can require an elevated
+  shell on some Windows setups; if provisioning fails there, run the tool
+  once from an elevated prompt.
+- The workbook's copy-paste blocks are bash-flavoured (the manual path);
+  the `vboxmanage` lines themselves run in cmd/PowerShell unchanged.
 
 ## How an install proceeds
 
@@ -344,6 +407,12 @@ targets, which reach the same mirror on the host's LAN address:
 ```bash
 firewall-cmd --permanent --add-port=8282/tcp
 firewall-cmd --reload
+```
+
+On a Windows host the equivalent one-time rule is:
+
+```powershell
+netsh advfirewall firewall add rule name="arch-cache-mirror" dir=in action=allow protocol=TCP localport=8282
 ```
 
 Either way, reachability is verified via `/healthz` before anything

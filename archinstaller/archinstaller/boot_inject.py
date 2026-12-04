@@ -21,8 +21,9 @@ from __future__ import annotations
 import subprocess
 import time
 
+from archinstaller import vbox
+
 VIRSH = "virsh"
-VBOX_MANAGE = "vboxmanage"
 DEFAULT_URI = "qemu:///system"
 MENU_DELAY_S = 10.0
 EDIT_SETTLE_S = 1.5
@@ -67,10 +68,10 @@ class VBoxKeys(Keys):
         self.vm = vm
 
     def type_text(self, text: str) -> None:
-        _run(VBOX_MANAGE, "controlvm", self.vm, "keyboardputstring", text)
+        _run(vbox.vboxmanage(), "controlvm", self.vm, "keyboardputstring", text)
 
     def press_enter(self) -> None:
-        _run(VBOX_MANAGE, "controlvm", self.vm,
+        _run(vbox.vboxmanage(), "controlvm", self.vm,
              "keyboardputscancode", *ENTER_SCANCODES)
 
 
@@ -134,7 +135,9 @@ def _key_calls(text: str) -> list[list[str]]:
 
 
 def _run(*args: str) -> str:
-    proc = subprocess.run(list(args), capture_output=True, text=True, check=False)
+    # utf-8 explicitly: the Windows default is the locale codepage
+    proc = subprocess.run(list(args), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0:
         raise InjectionError(f"{' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout

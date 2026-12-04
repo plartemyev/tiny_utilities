@@ -112,13 +112,80 @@ poetry run archinstaller resume archinstaller-state-<hostname>.json
   и восстановление*) охватывает 254 адреса; там, где оно нежелательно,
   следует использовать `--no-subnet-scan` (сканирование не выполняется
   при наличии промежуточного SSH-хоста либо не-IPv4 целевой машины).
-- `--provision vbox`: VirtualBox на данном хосте (Extension Pack не обязателен;
-  необходим для USB 3.0); `--provision libvirt`: `virsh` с доступом
-  к `qemu:///system`.
+- `--provision vbox`: VirtualBox на данном хосте — Linux, macOS или Windows
+  (см. раздел *Поддержка хоста Windows* ниже); Extension Pack не обязателен;
+  необходим для USB 3.0. `--provision libvirt`: `virsh` с доступом
+  к `qemu:///system` (только Linux).
 - `--local-mirror`: контейнер `arch-cache-mirror`, доступный с целевой машины
   (без значения параметра — на данном хосте по определённому адресу; либо
   любой базовый URL зеркала, переданный параметру); доступность проверяется
   запросом `/healthz` до выполнения каких-либо необратимых действий.
+
+## Поддержка хоста Windows
+
+Windows является поддерживаемой хостовой платформой для сценариев
+VirtualBox: `install --provision vbox`, `install --target … --vbox-vm NAME`,
+`resume` и `workbook` одинаково работают с хоста под Windows. `--provision
+libvirt` остаётся доступным только на Linux (`virsh`/`qemu:///system`).
+
+Необходимые условия:
+
+- Python ≥ 3.13 и poetry (`poetry install`; единственная runtime-зависимость:
+  paramiko).
+- VirtualBox. `VBoxManage` сначала ищется в `PATH`; в Windows каталог
+  установки проверяется автоматически (`VBOX_MSI_INSTALL_PATH`, затем
+  `Program Files\Oracle\VirtualBox`), а переменная окружения
+  `ARCHINSTALLER_VBOX_MANAGE` имеет приоритет над всем остальным.
+- Ключу `--ssh-pubkey` с парольной фразой нужен ssh-агент: в Windows это
+  **служба OpenSSH Agent** (paramiko обращается к её именованному каналу;
+  `SSH_AUTH_SOCK` там не существует). Незашифрованным ключам ничего не
+  требуется.
+- OpenSSH-*клиент* (дополнительный компонент Windows) обеспечивает
+  автоматическую очистку `known_hosts`; его отсутствие не критично.
+
+SSH-ключи:
+
+- Установите дополнительный компонент **Клиент OpenSSH** — в него входят
+  `ssh-keygen`, `ssh-add` и служба агента (в актуальных Windows 10/11 он
+  обычно уже установлен): «Параметры» → «Дополнительные компоненты», либо
+  из консоли с повышенными правами
+  `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`.
+- Создайте пару ключей в PowerShell: `ssh-keygen -t ed25519`, согласившись
+  с предлагаемым расположением — это в точности путь
+  `~/.ssh/id_ed25519.pub`, который инструмент использует по умолчанию
+  (`~` = `%USERPROFILE%`). Ключам в профиле пользователя `chmod` не нужен;
+  существующие файлы `.ppk` (PuTTY) сначала экспортируйте
+  (PuTTYgen → Conversions → *Export OpenSSH key*).
+- Ключу с парольной фразой нужна работающая служба агента к моменту
+  повторного подключения второго этапа (по умолчанию служба отключена):
+
+  ```powershell
+  Set-Service ssh-agent -StartupType Automatic
+  Start-Service ssh-agent
+  ssh-add $HOME\.ssh\id_ed25519
+  ```
+
+  Проверка: `ssh-add -l`. Незашифрованным ключам агент не требуется.
+
+На Windows автоматически учитываются: именование host-only адаптеров
+(существующий "VirtualBox Host-Only Ethernet Adapter" в `192.168.56.x`
+переиспользуется вместо создания второго адаптера, который не смог бы
+занять адрес `192.168.56.1`), флаги `ping` при проверке занятости адресов,
+подсказка `netsh` для межсетевого экрана на быстром пути зеркала,
+декодирование вывода `VBoxManage` как UTF-8 (не-ASCII имена/пути ВМ
+переживают кодовую страницу локали) и регистр суффиксов `.iso` в записанных
+путях подключённых образов.
+
+Ограничения:
+
+- Режимы `0600` у файла `archinstaller-state-<hostname>.json` (он хранит
+  пароли) и у руководств `--with-passwords` не имеют аналога на NTFS —
+  ограничивайте доступ списками ACL.
+- `hostonlyif create` / `hostonlyif ipconfig` в некоторых конфигурациях
+  Windows требуют повышенных прав; если создание ВМ на этом шаге не
+  удаётся, запустите программу один раз из повышенной консоли.
+- Блоки копипасты руководства оформлены в стиле bash (ручной путь);
+  сами строки `vboxmanage` без изменений исполняются в cmd/PowerShell.
 
 ## Порядок выполнения установки
 
@@ -411,6 +478,12 @@ NAT-движка. Этот путь входит через host-only интер
 ```bash
 firewall-cmd --permanent --add-port=8282/tcp
 firewall-cmd --reload
+```
+
+В Windows эквивалентное однократное правило:
+
+```powershell
+netsh advfirewall firewall add rule name="arch-cache-mirror" dir=in action=allow protocol=TCP localport=8282
 ```
 
 В любом случае доступность проверяется запросом `/healthz` до выполнения

@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -241,6 +242,10 @@ def ensure_hostonly_network() -> tuple[str, str, str]:
     listing = vbox._run("list", "hostonlyifs")
     iface, address, netmask = _hostonly_iface(listing, HOSTONLY_IFACE)
     if iface is None:
+        iface, address, netmask = _default_hostonly_iface(listing)
+        if iface is not None:
+            print(f"Using the existing host-only adapter {iface!r} ({address}).")
+    if iface is None:
         print(f"No {HOSTONLY_IFACE} host-only network; creating it ...")
         created = vbox._run("hostonlyif", "create")
         match = re.search(r"Interface '([^']+)' was successfully created", created)
@@ -267,6 +272,39 @@ def _hostonly_iface(listing: str, wanted: str) -> tuple[str | None, str, str]:
             return (wanted, address.group(1) if address else "",
                     netmask.group(1) if netmask else "")
     return None, "", ""
+
+
+def _default_hostonly_iface(listing: str) -> tuple[str | None, str, str]:
+    """An existing host-only adapter already on the default 192.168.56.0/24.
+
+    Windows names its adapters "VirtualBox Host-Only Ethernet Adapter" —
+    vboxnet0 is the Linux/macOS name — and a typical Windows host ships one
+    at 192.168.56.1. Riding it beats creating a second adapter that could
+    not even take that address. The adapter at HOSTONLY_GATEWAY itself
+    wins; otherwise the first adapter on the subnet does.
+    """
+    fallback: tuple[str | None, str, str] = (None, "", "")
+    default_net = ipaddress.ip_network(f"{HOSTONLY_GATEWAY}/{HOSTONLY_NETMASK}",
+                                       strict=False)
+    for block in listing.split("\n\n"):
+        name = re.search(r"^Name:\s*(\S.*?)\s*$", block, re.MULTILINE)
+        address = re.search(r"^IPAddress:\s*(\S*)", block, re.MULTILINE)
+        netmask = re.search(r"^NetworkMask:\s*(\S*)", block, re.MULTILINE)
+        if not (name and address and address.group(1)):
+            continue
+        try:
+            subnet = ipaddress.ip_network(f"{address.group(1)}/24", strict=False)
+        except ValueError:
+            continue
+        if subnet != default_net:
+            continue
+        found = (name.group(1), address.group(1),
+                 netmask.group(1) if netmask else "")
+        if found[1] == HOSTONLY_GATEWAY:
+            return found
+        if fallback[0] is None:
+            fallback = found
+    return fallback
 
 
 def _ensure_hostonly_dhcp(iface: str, gateway: str, netmask: str) -> None:
@@ -333,8 +371,11 @@ def bind_hostonly_address(iface: str, gateway: str, netmask: str,
 
 def _address_in_use(address: str) -> bool:
     """One ICMP probe; an answering host-only address is taken."""
-    probe = subprocess.run(["ping", "-c", "1", "-W", "1", address],
-                           capture_output=True, timeout=5, check=False)
+    # -c/-W are the Linux forms; Windows ping takes -n/-w (milliseconds)
+    command = (["ping", "-n", "1", "-w", "1000", address]
+               if sys.platform == "win32"
+               else ["ping", "-c", "1", "-W", "1", address])
+    probe = subprocess.run(command, capture_output=True, timeout=5, check=False)
     return probe.returncode == 0
 
 

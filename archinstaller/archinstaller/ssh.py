@@ -66,6 +66,17 @@ def _key_is_encrypted(path: str) -> bool:
     return b"bcrypt" in decoded
 
 
+def agent_available() -> bool:
+    """True when an ssh agent paramiko can reach may exist.
+
+    POSIX: SSH_AUTH_SOCK. Windows: paramiko talks to the OpenSSH agent
+    named pipe instead (SSH_AUTH_SOCK is never set there); a missing pipe
+    makes Agent() fail and SSHClient swallow it, so auth falls through
+    cleanly — treating Windows as agent-capable is therefore safe.
+    """
+    return bool(os.environ.get("SSH_AUTH_SOCK")) or os.name == "nt"
+
+
 def connect_target(
     host: str,
     port: int,
@@ -93,7 +104,7 @@ def connect_target(
         print(f"private key {key_filename} is passphrase-protected; "
               "authenticating via the ssh agent instead")
         key_for_connect = None
-        if not os.environ.get("SSH_AUTH_SOCK"):
+        if not agent_available():
             look_for_keys = False
     try:
         client = _connect_single(host, port, username, password, sock=sock,
@@ -255,7 +266,12 @@ def clear_stale_host_key(host: str, port: int) -> None:
     """Drop saved known_hosts entries so a reinstall does not break connecting."""
     names = (host,) if port == 22 else (f"[{host}]:{port}", host)
     for name in names:
-        subprocess.run(["ssh-keygen", "-R", name], capture_output=True, check=False)
+        try:
+            subprocess.run(["ssh-keygen", "-R", name], capture_output=True,
+                           check=False)
+        except FileNotFoundError:
+            # no OpenSSH client (an optional Windows feature): nothing to clean
+            return
 
 
 def _connect_single(

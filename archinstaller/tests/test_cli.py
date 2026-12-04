@@ -407,26 +407,47 @@ def test_live_dns_aborts_install_when_fallback_does_not_help(monkeypatch):
         cli._ensure_live_dns(None)
 
 
-def test_primary_lan_address_parses_ip_route(monkeypatch):
-    monkeypatch.setattr(
-        cli.subprocess, "run",
-        lambda cmd, **kw: SimpleNamespace(
-            returncode=0,
-            stdout="1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.10 uid 1000\n"))
-    assert cli._primary_lan_address() == ("eth0", "192.168.1.10")
+class _FakeUdpSocket:
+    """UDP probe socket: connect() succeeds, getsockname() is scripted."""
+
+    def __init__(self, source, connect_error=None):
+        self._source = source
+        self._connect_error = connect_error
+        self.connected_to = None
+        self.closed = False
+
+    def connect(self, address):
+        if self._connect_error is not None:
+            raise self._connect_error
+        self.connected_to = address
+
+    def getsockname(self):
+        return (self._source, 0)
+
+    def close(self):
+        self.closed = True
 
 
-def test_primary_lan_address_aborts_without_dev_src(monkeypatch):
-    monkeypatch.setattr(cli.subprocess, "run",
-                        lambda cmd, **kw: SimpleNamespace(returncode=1, stdout=""))
+def test_primary_lan_address_reports_the_route_source(monkeypatch):
+    fake = _FakeUdpSocket("192.168.1.10")
+    monkeypatch.setattr(cli.socket, "socket", lambda *a, **kw: fake)
+    assert cli._primary_lan_address() == "192.168.1.10"
+    assert fake.connected_to == ("1.1.1.1", 53)
+    assert fake.closed  # closed even on the happy path
+
+
+def test_primary_lan_address_aborts_without_a_route(monkeypatch):
+    fake = _FakeUdpSocket(None, connect_error=OSError("network unreachable"))
+    monkeypatch.setattr(cli.socket, "socket", lambda *a, **kw: fake)
     with pytest.raises(SystemExit):
         cli._primary_lan_address()
+    assert fake.closed
 
 
-def test_primary_lan_address_aborts_on_non_ip_source(monkeypatch):
-    monkeypatch.setattr(
-        cli.subprocess, "run",
-        lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="dev eth0 src bogus\n"))
+def test_primary_lan_address_aborts_on_the_unrouted_zero_source(monkeypatch):
+    # no default route: the kernel answers getsockname() with 0.0.0.0
+    fake = _FakeUdpSocket("0.0.0.0")
+    monkeypatch.setattr(cli.socket, "socket", lambda *a, **kw: fake)
     with pytest.raises(SystemExit):
         cli._primary_lan_address()
 
@@ -437,10 +458,10 @@ def test_local_mirror_url_off_by_default(capsys):
 
 
 def test_local_mirror_url_uses_primary_interface_and_mirror_port(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_primary_lan_address", lambda: ("eth0", "192.168.1.10"))
+    monkeypatch.setattr(cli, "_primary_lan_address", lambda: "192.168.1.10")
     url = cli._local_mirror_url(make_args(local_mirror=True))
     assert url == f"http://192.168.1.10:{cli.LOCAL_MIRROR_PORT}"
-    assert f"Local mirror: {url} (primary interface eth0)" in capsys.readouterr().out
+    assert f"Local mirror: {url} (primary address 192.168.1.10)" in capsys.readouterr().out
 
 
 def test_local_mirror_url_explicit_value_used_verbatim(monkeypatch, capsys):

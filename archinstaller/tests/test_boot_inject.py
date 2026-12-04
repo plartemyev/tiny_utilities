@@ -84,6 +84,9 @@ def test_vbox_keys_types_string_and_enter_scancodes(monkeypatch):
     commands = []
     monkeypatch.setattr(boot_inject, "_run",
                         lambda *args: commands.append(args) or "")
+    # pin the resolved executable: on hosts with VirtualBox installed
+    # vbox.vboxmanage() returns a full path
+    monkeypatch.setattr(boot_inject.vbox, "_MANAGE", "vboxmanage")
     keys = VBoxKeys("testvm")
     keys.type_text(SERIAL_CONSOLE_ARGS)
     keys.press_enter()

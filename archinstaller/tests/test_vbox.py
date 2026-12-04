@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import subprocess
 
@@ -169,6 +170,7 @@ def test_run_times_out_and_raises_vbox_error(monkeypatch):
     def hang(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd="vboxmanage", timeout=60)
 
+    monkeypatch.setattr(vbox, "_MANAGE", "vboxmanage")  # skip host resolution
     monkeypatch.setattr(vbox.subprocess, "run", hang)
     try:
         vbox._run("showvminfo", "vm", "--machinereadable")
@@ -210,3 +212,88 @@ def test_enable_discard_raises_without_hdd_attachment(monkeypatch):
     except vbox.VboxError:
         return
     raise AssertionError("expected VboxError without a hard-disk attachment")
+
+
+def test_enable_discard_skips_uppercase_optical_attachments(monkeypatch):
+    # Windows records attachment paths with the case they were attached
+    # under; the optical-media skip must not depend on it
+    monkeypatch.setattr(vbox, "vm_info", lambda vm: {
+        "storagecontrollername0": "IDE",
+        "storagecontrollername1": "SATA",
+        "IDE-1-0": "C:/Users/u/Downloads/ARCHLINUX-X86_64.ISO",
+        "IDE-1-1": "C:/Users/u/Downloads/archlinux.DMG",
+        "SATA-0-0": "C:/Users/u/VirtualBox VMs/testvm/disk.vdi",
+    })
+    commands = []
+    monkeypatch.setattr(vbox, "_run", lambda *args: commands.append(args) or "")
+    changed = vbox.enable_discard("testvm")
+    assert changed == ["SATA-0-0"]
+
+
+def test_vboxmanage_env_override_wins(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(vbox, "_MANAGE", None)
+    monkeypatch.setenv(vbox.VBOX_MANAGE_ENV, str(tmp_path / "custom-vboxmanage"))
+    assert vbox.vboxmanage() == str(tmp_path / "custom-vboxmanage")
+
+
+def test_vboxmanage_prefers_path_resolution(monkeypatch):
+    monkeypatch.setattr(vbox, "_MANAGE", None)
+    monkeypatch.delenv(vbox.VBOX_MANAGE_ENV, raising=False)
+    monkeypatch.setattr(vbox.shutil, "which", lambda name: "/usr/local/bin/vboxmanage")
+    assert vbox.vboxmanage() == "/usr/local/bin/vboxmanage"
+
+
+def test_vboxmanage_falls_back_to_the_windows_msi_dir(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(vbox, "_MANAGE", None)
+    monkeypatch.setenv(vbox.VBOX_MANAGE_ENV, "")
+    monkeypatch.setattr(vbox.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vbox.os, "name", "nt")
+    monkeypatch.setenv("VBOX_MSI_INSTALL_PATH", str(tmp_path))
+    monkeypatch.setenv("ProgramW6432", "")
+    monkeypatch.setenv("ProgramFiles", "")
+    (tmp_path / "VBoxManage.exe").write_bytes(b"")
+    assert vbox.vboxmanage() == str(tmp_path / "VBoxManage.exe")
+
+
+def test_vboxmanage_probes_program_files_without_the_msi_var(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(vbox, "_MANAGE", None)
+    monkeypatch.setenv(vbox.VBOX_MANAGE_ENV, "")
+    monkeypatch.setattr(vbox.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vbox.os, "name", "nt")
+    monkeypatch.delenv("VBOX_MSI_INSTALL_PATH", raising=False)
+    monkeypatch.delenv("ProgramW6432", raising=False)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    vbox_dir = tmp_path / "Oracle" / "VirtualBox"
+    vbox_dir.mkdir(parents=True)
+    (vbox_dir / "VBoxManage.exe").write_bytes(b"")
+    assert vbox.vboxmanage() == str(vbox_dir / "VBoxManage.exe")
+
+
+def test_vboxmanage_fails_with_directions_when_everything_misses(monkeypatch):
+    monkeypatch.setattr(vbox, "_MANAGE", None)
+    monkeypatch.delenv(vbox.VBOX_MANAGE_ENV, raising=False)
+    monkeypatch.setattr(vbox.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vbox.os, "name", "posix")
+    try:
+        vbox.vboxmanage()
+    except FileNotFoundError as exc:
+        assert "VBoxManage not found" in str(exc)
+        assert vbox.VBOX_MANAGE_ENV in str(exc)
+        return
+    raise AssertionError("expected FileNotFoundError without any VBoxManage")
+
+
+def test_run_decodes_output_as_utf8_regardless_of_the_host_locale(monkeypatch):
+    # the Windows default is the locale codepage; a non-ASCII VM name or
+    # path would otherwise raise UnicodeDecodeError mid-run
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(vbox, "_MANAGE", "vboxmanage")
+    monkeypatch.setattr(vbox.subprocess, "run", fake_run)
+    vbox._run("showvminfo", "vm")
+    assert captured["encoding"] == "utf-8"
+    assert captured["errors"] == "replace"

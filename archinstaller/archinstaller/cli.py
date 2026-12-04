@@ -10,8 +10,8 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import string
-import subprocess
 import sys
 import time
 import traceback
@@ -60,13 +60,20 @@ def _hostonly_mirror_hint() -> str:
     """The one-time host firewall command the fast mirror path needs.
 
     Guest→host traffic ingresses on the host-only interface, which lands
-    in the default firewalld zone; the NAT-hairpin fallback bypasses the
-    host firewall entirely (host-local delivery), which is why the fast
-    path alone needs this exception.
+    in the default firewalld zone (and is blocked by the Windows firewall
+    by default too); the NAT-hairpin fallback bypasses the host firewall
+    entirely (host-local delivery), which is why the fast path alone
+    needs this exception.
     """
+    if sys.platform == "win32":
+        command = (f'netsh advfirewall firewall add rule '
+                   f'name="arch-cache-mirror" dir=in action=allow '
+                   f'protocol=TCP localport={LOCAL_MIRROR_PORT}')
+    else:
+        command = (f"firewall-cmd --permanent "
+                   f"--add-port={LOCAL_MIRROR_PORT}/tcp && firewall-cmd --reload")
     return ("guest→host on the host-only network is firewalled by default; run "
-            "once on the host: firewall-cmd --permanent "
-            f"--add-port={LOCAL_MIRROR_PORT}/tcp && firewall-cmd --reload")
+            f"once on the host: {command}")
 
 # workbook placeholders: rendered instead of passwords unless --with-passwords
 PLACEHOLDER_ROOT = "{{ROOT_PASSWORD}}"
@@ -583,36 +590,45 @@ def _private_key_path(pubkey_arg: str) -> str | None:
         candidate = path
     if not os.path.isfile(candidate):
         return None
-    from archinstaller.ssh import _key_is_encrypted
-    if _key_is_encrypted(candidate) and not os.environ.get("SSH_AUTH_SOCK"):
+    from archinstaller.ssh import _key_is_encrypted, agent_available
+    if _key_is_encrypted(candidate) and not agent_available():
         # fail before provisioning: stage two would die at the reconnect,
         # after the whole install has already run
         sys.exit(f"private key {candidate} is passphrase-protected and no ssh"
-                 " agent is available (SSH_AUTH_SOCK is unset); load the key"
-                 " into an agent and export SSH_AUTH_SOCK, or pass an"
+                 " agent is available; load the key into an agent (ssh-add,"
+                 " on Windows: start the OpenSSH Agent service), or pass an"
                  " unencrypted key via --ssh-pubkey")
     return candidate
 
 
-def _primary_lan_address() -> tuple[str, str]:
-    """Interface and IPv4 source address of the host's default route.
+def _primary_lan_address() -> str:
+    """IPv4 source address the host would use toward the internet.
 
     The local arch-cache-mirror is published on this address, and it is
-    what a same-LAN target can reach.
+    what a same-LAN target can reach. A UDP connect() sends no packets
+    but makes the kernel pick the primary route; getsockname() reports
+    the interface address it selected — pure Python, so it works on
+    Linux and Windows alike.
     """
-    proc = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"],
-                          capture_output=True, text=True, timeout=10, check=False)
-    match = re.search(r"\bdev (\S+) .*\bsrc (\S+)", proc.stdout)
-    if proc.returncode != 0 or match is None:
-        sys.exit("cannot determine the primary LAN interface (no dev/src in "
-                 "`ip -4 route get 1.1.1.1` output); --local-mirror needs it "
-                 "to advertise the local arch-cache-mirror address")
-    iface, ip = match.group(1), match.group(2)
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("1.1.1.1", 53))
+        ip = probe.getsockname()[0]
+    except OSError as exc:
+        sys.exit(f"cannot determine the primary LAN address ({exc}); "
+                 "--local-mirror needs it to advertise the local "
+                 "arch-cache-mirror address")
+    finally:
+        probe.close()
+    if ip == "0.0.0.0":
+        sys.exit("cannot determine the primary LAN address (no route to the "
+                 "internet); --local-mirror needs it to advertise the local "
+                 "arch-cache-mirror address")
     try:
         ipaddress.IPv4Address(ip)
     except ValueError:
-        sys.exit(f"`ip -4 route get 1.1.1.1` reported a non-IPv4 source {ip!r}")
-    return iface, ip
+        sys.exit(f"the primary LAN address probe reported a non-IPv4 source {ip!r}")
+    return ip
 
 
 def _local_mirror_url(args: argparse.Namespace) -> str | None:
@@ -625,9 +641,9 @@ def _local_mirror_url(args: argparse.Namespace) -> str | None:
     if not args.local_mirror:
         return None
     if args.local_mirror is True:
-        iface, ip = _primary_lan_address()
+        ip = _primary_lan_address()
         url = f"http://{ip}:{LOCAL_MIRROR_PORT}"
-        print(f"Local mirror: {url} (primary interface {iface})")
+        print(f"Local mirror: {url} (primary address {ip})")
         return url
     url = _normalize_local_mirror_url(args.local_mirror)
     print(f"Local mirror: {url} (custom)")
