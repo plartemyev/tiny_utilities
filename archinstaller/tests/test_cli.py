@@ -194,13 +194,18 @@ def test_local_mirror_flag_parsing():
         == "http://192.168.1.15:8282"
 
 
-def test_provision_flag_parsing():
+def test_provision_flag_parsing(tmp_path):
     argv = ["install", "--ssh-pubkey", "k"]
-    assert cli._parse_args(argv + ["--target", "t"]).provision == "none"
-    args = cli._parse_args(argv + ["--provision", "libvirt"])
+    target_args = cli._parse_args(argv + ["--target", "t"])
+    assert target_args.provision == "none"
+    # the iso_path default is a plain string in target mode (never validated
+    # against the filesystem): tests must not depend on machine files
+    assert target_args.iso_path == "~/Downloads/archlinux.iso"
+    iso = tmp_path / "arch.iso"
+    iso.write_bytes(b"")
+    args = cli._parse_args(argv + ["--provision", "libvirt", "--iso-path", str(iso)])
     assert args.provision == "libvirt" and args.target is None
     assert args.disk_size_gib == 45 and args.ram_gib == 4 and args.cores == 4
-    assert args.iso_path == "~/Downloads/archlinux.iso"
     try:
         cli._parse_args(argv + ["--provision", "aws"])
     except SystemExit:

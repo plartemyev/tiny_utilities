@@ -263,7 +263,8 @@ def test_payload_carries_the_strip_scripts():
     assert modes["strip-telemetry.sh"] == 0o755
     assert modes["strip_telemetry.py"] == 0o644
     assert "README.md" not in names          # repo docs stay out of the payload
-    assert not any(n.startswith("tmp/") for n in names)  # dev tests too
+    assert not any(n.startswith("tmp/") for n in names)  # per-run scratch
+    assert not any(n.startswith("regression/") for n in names)  # dev tests too
     assert "packaging/zcode/PKGBUILD" in modes
 
 
@@ -290,8 +291,11 @@ def test_build_script_syntax():
 
 def test_git_and_early_exit_mechanics():
     """The persistent-shallow-checkout + up-to-date-exit regression tests
-    (synthetic upstream, never touches the real repository)."""
+    (synthetic upstream, never touches the real repository). The scripts
+    are tracked in zcode_build/regression/ — tests must not depend on
+    untracked files (see AGENTS.md; the originals lived in the gitignored
+    tmp/ and were lost in a repo move)."""
     for script in ("git-mechanics.sh", "build-early-exit.sh"):
-        result = subprocess.run(["bash", str(BUILD_DIR / "tmp" / script)],
+        result = subprocess.run(["bash", str(BUILD_DIR / "regression" / script)],
                                 capture_output=True, text=True, timeout=300)
         assert result.returncode == 0, f"{script}: {result.stdout}\n{result.stderr}"

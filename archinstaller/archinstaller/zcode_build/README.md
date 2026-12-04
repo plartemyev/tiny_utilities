@@ -33,6 +33,27 @@ Everything lives under `~/zcode-build/`:
 | `cache/` | persistent state: upstream shallow checkout (`src/`), pinned Node, pnpm/electron caches, gem home |
 | `tmp/` | per-run scratch, wiped upfront |
 
+`regression/` (repo-only, not in the on-target payload) holds the dev-side
+regression tests for the checkout mechanics — run them directly or via
+`pytest tests/test_zcode_strip.py::test_git_and_early_exit_mechanics`:
+
+- `git-mechanics.sh` — the persistent shallow checkout: clone-once into
+  `cache/src`, an incremental fetch picking up a new tag without re-cloning
+  (still shallow), forced detach + clean over a dirty worktree, `--prune`
+  re-releases (a deleted upstream tag stops winning resolution), the
+  `ZCODE_REF` pin and `ZCODE_SHALLOW=0`.
+- `build-early-exit.sh` — the `build-stamp.txt` gate: a matching stamp
+  exits 0 after one fetch, while an upstream move, a tools-hash change or
+  the desktop-flag flip rebuild; `ZCODE_FORCE=1` overrides;
+  `ZCODE_SKIP_FETCH=1` resolves from local tags only.
+
+Both run `build.sh` from a sandbox copy against a synthetic `file://`
+upstream under `tmp/` (wiped per run) — no network, no pnpm, about a second
+each; runs past the git stage die in the strip step by design (the
+synthetic source has no strip anchors). They used to live untracked in
+`tmp/` and were lost in a repo move (2026-12-05) — hence the tracked
+`regression/` dir.
+
 ## Packages
 
 - **`zcode`** — the `pnpm build:zcode` distribution (CLI, TUI, web server +

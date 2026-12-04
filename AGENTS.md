@@ -20,6 +20,19 @@
   any future --web debugging: verify the upstream issue state first and
   use the README debug playbook (incl. the served-bundle console patch
   recipe) — do not re-derive the layer map from scratch.
+- Tests must be self-contained: NEVER depend on untracked files (gitignored
+  or absent from `git ls-files`) unless the dependency is clearly listed —
+  documented at the test AND reproducible from the tracked tree on a fresh
+  clone. Machine-local files (`$HOME` artifacts, real ISOs) are the same
+  trap. Hit 2026-12-05: `test_git_and_early_exit_mechanics` executed
+  `archinstaller/zcode_build/tmp/{git-mechanics,build-early-exit}.sh` —
+  untracked (root `.gitignore` `tmp/`), lost in the `~/PycharmProjects` →
+  `~/src` repo move (the same move left the `.venv` console-script shebangs
+  dead, so `poetry run pytest` fails "Command not found" until `.venv` is
+  recreated), and `test_provision_flag_parsing` needed a real
+  `~/Downloads/archlinux.iso`. The scripts now live tracked in
+  `archinstaller/zcode_build/regression/` (excluded from the on-target
+  payload via `steps.py`); the ISO test builds its own file in `tmp_path`.
 - On Arch Linux (`archlinux:latest`), `corepack` is a separate package from
   `nodejs`. To use Yarn 4 via Corepack, you must install both and then run
   `corepack enable`.
@@ -592,3 +605,21 @@
       while production web.run_app does not cancel - the client-abort test
       must run under `ProdSemanticsServer` (test_mirror.py) or the fill
       dies before it detaches.
+- archinstaller Windows host support (added 2026-12-04): the host side is
+  platform-portable for the VirtualBox paths (`install --provision vbox`,
+  `--vbox-vm`, `resume`, `workbook`); libvirt provisioning stays Linux-only.
+  Platform branches and why: `vbox.vboxmanage()` resolves the executable
+  (ARCHINSTALLER_VBOX_MANAGE env > PATH > VBOX_MSI_INSTALL_PATH/Program Files
+  on Windows; raises FileNotFoundError with setup directions when absent) -
+  tests that fake `subprocess.run` must pin `vbox._MANAGE` first, because
+  this dev box has no VirtualBox installed (the resolver then raises before
+  reaching the fake); host-only discovery falls back to any existing
+  192.168.56.0/24 adapter (Windows names them "VirtualBox Host-Only Ethernet
+  Adapter"; vboxnet0 is Linux/macOS-only); `ping` flags and the mirror
+  firewall hint (netsh vs firewall-cmd) branch on sys.platform; the ssh agent
+  is treated as available on nt (paramiko rides the OpenSSH-agent named pipe,
+  SSH_AUTH_SOCK never exists there); VBoxManage/virsh subprocesses decode
+  output as utf-8 explicitly (the Windows locale codepage would choke on
+  non-ASCII VM names/paths); `_primary_lan_address` uses the UDP-connect
+  socket trick instead of Linux-only `ip route get`. User-facing details:
+  README "Windows host support" section (en+ru).

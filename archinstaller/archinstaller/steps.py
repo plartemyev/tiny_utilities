@@ -343,9 +343,10 @@ def zcode_build_payload() -> str:
 
     Uploaded as one text file to the target (SSH upload_text) and extracted
     by the stage-two step into ~/zcode-build. Shell scripts carry the
-    execute bit; everything else lands 0644. The README is documentation
-    for humans reading the repo, tmp/ holds dev regression tests — neither
-    belongs in the payload.
+    execute bit; everything else lands 0644. The README is repo docs and
+    regression/ holds the dev-side regression tests (tracked in git) —
+    neither belongs in the payload; tmp/ is per-run scratch, target- and
+    dev-side alike.
     """
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -353,7 +354,7 @@ def zcode_build_payload() -> str:
             if not path.is_file():
                 continue
             rel = path.relative_to(_ZCODE_BUILD_DIR)
-            if rel.parts[0] in ("README.md", "tmp"):
+            if rel.parts[0] in ("README.md", "tmp", "regression"):
                 continue
             info = tarfile.TarInfo(str(rel))
             info.size = path.stat().st_size
