@@ -682,6 +682,34 @@ def test_run_step_fails_fast_on_nonzero_exit_root(monkeypatch):
     assert seen["cmd"].startswith("sudo -S -p '' ")
 
 
+def test_nginx_include_edit_is_single_idempotent_command(tmp_path):
+    """Regression (2026-12-06): the include edit was `grep ... || sed ...`
+    in a root step. The runner prefixes only the FIRST command with sudo,
+    so the sed fallback ran unprivileged and died with "couldn't open
+    temporary file /etc/nginx/sedXXXXXX: Permission denied" (exit 4)."""
+    steps = post_boot_steps("alice", "hst", "TZ", True, "ocpw", False, None)
+    tls = next(s for s in steps if "enabling the nginx TLS front" in s.title)
+    edits = [c for c in tls.commands if "mime" in c and "conf.d/*.conf;" in c]
+    assert len(edits) == 1
+    command = edits[0]
+    assert command.startswith("sed -i") and "||" not in command
+
+    conf = tmp_path / "nginx.conf"
+    conf.write_text("http {\n"
+                    "    include       mime.types;\n"
+                    "    default_type  application/octet-stream;\n"
+                    "}\n")
+    script = command.replace("/etc/nginx/nginx.conf", str(conf))
+    for _ in range(2):  # reruns must not duplicate the include
+        result = subprocess.run(["bash", "-c", script], capture_output=True,
+                                text=True)
+        assert result.returncode == 0, result.stderr
+    text = conf.read_text()
+    assert text.count("include /etc/nginx/conf.d/*.conf;") == 1
+    assert ("    include       mime.types;\n"
+            "    include /etc/nginx/conf.d/*.conf;\n") in text
+
+
 def test_target_gateway_parsed_from_default_route(monkeypatch):
     monkeypatch.setattr(
         cli, "run_capture",

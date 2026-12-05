@@ -168,7 +168,10 @@ class Step:
         line, no heading).
     rationale: workbook prose (distilled from the installer's comments).
     commands: shell commands; a single command may span lines (heredocs).
-    root: post-boot only — run through passwordless sudo.
+    root: post-boot only — run through passwordless sudo; sudo is prefixed
+        to each command individually, so keep every privileged operation in
+        one simple command (a `cmd || privileged-cmd` fallback would run
+        unprivileged).
     timeout: post-boot only — per-command SSH timeout in seconds (None =
         the cli default of 60); long steps like the on-target zcode build
         override it.
@@ -1170,9 +1173,15 @@ def post_boot_steps(username: str, hostname: str, timezone: str,
                 # Arch's stock nginx.conf ships no conf.d include (only
                 # modules.d at the main context); add one inside http
                 # before the existing server block and assert it landed.
-                "grep -qF 'include /etc/nginx/conf.d/*.conf;' /etc/nginx/nginx.conf ||"
-                " sed -i '/^[[:space:]]*include[[:space:]]*mime\\.types;$/a\\"
-                "    include /etc/nginx/conf.d/*.conf;' /etc/nginx/nginx.conf",
+                # One sed, not `grep ... || sed ...`: the step runner
+                # prefixes only the first command with sudo, so a shell
+                # fallback after `||` would run unprivileged. Dropping the
+                # line first (if present) keeps re-runs idempotent.
+                ("sed -i"
+                 " -e '/^[[:space:]]*include[[:space:]]*\\/etc\\/nginx\\/conf\\.d\\/\\*\\.conf;$/d'"
+                 " -e '/^[[:space:]]*include[[:space:]]*mime\\.types;$/a\\"
+                 "    include /etc/nginx/conf.d/*.conf;'"
+                 " /etc/nginx/nginx.conf"),
                 "grep -qF 'include /etc/nginx/conf.d/*.conf;' /etc/nginx/nginx.conf",
                 "nginx -t",
                 "nginx -T | grep -q archinstaller-tls.conf",
