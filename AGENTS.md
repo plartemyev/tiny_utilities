@@ -621,5 +621,9 @@
   SSH_AUTH_SOCK never exists there); VBoxManage/virsh subprocesses decode
   output as utf-8 explicitly (the Windows locale codepage would choke on
   non-ASCII VM names/paths); `_primary_lan_address` uses the UDP-connect
-  socket trick instead of Linux-only `ip route get`. User-facing details:
-  README "Windows host support" section (en+ru).
+  socket trick instead of Linux-only `ip route get`; `main()` reconfigures
+  the real stdout/stderr with `errors="replace"` because redirected Windows
+  streams carry the locale codepage (cp1251/cp866) and a guest log line with
+  e.g. '→' otherwise aborts the install with UnicodeEncodeError inside
+  `ssh._drain` (hit 2026-12-06 via `poetry run` in PowerShell). User-facing
+  details: README "Windows host support" section (en+ru).

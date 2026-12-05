@@ -72,7 +72,7 @@ def _hostonly_mirror_hint() -> str:
     else:
         command = (f"firewall-cmd --permanent "
                    f"--add-port={LOCAL_MIRROR_PORT}/tcp && firewall-cmd --reload")
-    return ("guest→host on the host-only network is firewalled by default; run "
+    return ("guest->host on the host-only network is firewalled by default; run "
             f"once on the host: {command}")
 
 # workbook placeholders: rendered instead of passwords unless --with-passwords
@@ -82,7 +82,28 @@ PLACEHOLDER_OPENCODE = "{{OPENCODE_PASSWORD}}"
 PLACEHOLDER_ZCODE = "{{ZCODE_TOKEN}}"
 
 
+def _configure_output_streams() -> None:
+    """Make real stdout/stderr loss-tolerant on legacy console code pages.
+
+    Redirected Windows streams carry the locale encoding (cp1251/cp866 on
+    Russian systems). Guest output and our own messages contain characters
+    those code pages lack (e.g. '→'); a UnicodeEncodeError inside the
+    output pump would abort an otherwise healthy installation. Substitute
+    unencodable characters instead. Streams replaced by the caller (pytest
+    capture, embedded use) keep their own encoding policy.
+    """
+    for stream, canonical in ((sys.stdout, sys.__stdout__),
+                              (sys.stderr, sys.__stderr__)):
+        if stream is None or stream is not canonical:
+            continue
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> None:
+    _configure_output_streams()
     args = _parse_args(argv)
     if args.command == "resume":
         _resume_stage(args.state_file)

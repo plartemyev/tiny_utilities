@@ -1,5 +1,9 @@
 import argparse
+import io
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -848,3 +852,52 @@ def test_run_workbook_language_ru_renders_russian_prose(tmp_path, capsys):
     assert out.stat().st_mode & 0o777 == 0o644
     captured = capsys.readouterr().out
     assert "Workbook written to" in captured
+
+
+def test_output_reconfiguration_replaces_unencodable_characters(monkeypatch):
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1251")
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "__stdout__", stream)
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setattr(sys, "__stderr__", stream)
+    cli._configure_output_streams()
+    print("guest→host")
+    stream.flush()
+    assert raw.getvalue() == b"guest?host\n"
+
+
+def test_output_reconfiguration_skips_substituted_streams(monkeypatch):
+    real = io.TextIOWrapper(io.BytesIO(), encoding="cp1251")
+    substituted = io.TextIOWrapper(io.BytesIO(), encoding="cp1251")
+    monkeypatch.setattr(sys, "__stdout__", real)
+    monkeypatch.setattr(sys, "stdout", substituted)
+    cli._configure_output_streams()
+    assert substituted.errors == "strict"
+
+
+def test_configured_output_survives_a_cp1251_pipe():
+    """Regression: a guest line with '→' killed the output pump on Windows.
+
+    Poetry/PowerShell give the child a cp1251 pipe on Russian systems; the
+    strict encode raised UnicodeEncodeError mid-install (PowerShell showed
+    a NativeCommandError traceback from ssh._drain)."""
+    code = ("import sys\n"
+            "from archinstaller.cli import _configure_output_streams\n"
+            "_configure_output_streams()\n"
+            "sys.stdout.write('guest\\u2192host\\n')\n")
+    env = {**os.environ, "PYTHONIOENCODING": "cp1251"}
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                            env=env, cwd=Path(__file__).resolve().parents[1],
+                            timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b"guest?host\n"
+
+
+def test_main_configures_output_streams(monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "_configure_output_streams", lambda: called.append(True))
+    monkeypatch.setattr(cli, "_parse_args", lambda argv: SimpleNamespace(command="workbook"))
+    monkeypatch.setattr(cli, "_run_workbook", lambda args: None)
+    cli.main([])
+    assert called == [True]
