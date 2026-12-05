@@ -266,6 +266,19 @@ def test_payload_carries_the_strip_scripts():
     assert not any(n.startswith("tmp/") for n in names)  # per-run scratch
     assert not any(n.startswith("regression/") for n in names)  # dev tests too
     assert "packaging/zcode/PKGBUILD" in modes
+    # tar paths must be POSIX even when the payload is staged on Windows
+    assert not any("\\" in name for name in names)
+
+
+def test_archive_member_names_are_posix_on_windows_paths():
+    """WindowsPath.relative_to(...) str() carries backslashes; tar would
+    extract packaging/zcode/PKGBUILD as one flat filename and build.sh
+    would die at its tools-hash cat (hit on a live Windows-host install)."""
+    from pathlib import PureWindowsPath
+
+    from archinstaller.steps import _archive_member_name
+    rel = PureWindowsPath(r"packaging\zcode\PKGBUILD")
+    assert _archive_member_name(rel) == "packaging/zcode/PKGBUILD"
 
 
 def test_zcode_update_units_bake_the_desktop_flag():

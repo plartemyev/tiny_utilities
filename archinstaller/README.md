@@ -146,8 +146,10 @@ instead of creating a second adapter that could not take `192.168.56.1`),
 for the fast mirror path, UTF-8 decoding of `VBoxManage` output
 (non-ASCII VM names/paths survive the locale codepage), loss-tolerant
 console output (characters a legacy code page cannot encode — e.g. `→`
-in guest logs — are replaced instead of aborting the install), and case
-differences in recorded `.iso` attachment paths.
+in guest logs — are replaced instead of aborting the install), case
+differences in recorded `.iso` attachment paths, and POSIX-normalized tar
+member names in the zcode-build payload (a WindowsPath relative name would
+otherwise extract `packaging/` as flat backslash filenames on the target).
 
 Caveats:
 

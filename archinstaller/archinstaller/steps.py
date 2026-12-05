@@ -12,7 +12,7 @@ import dataclasses
 import io
 import re
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePath
 
 _SHELL_DIR = Path(__file__).parent / "shell"
 
@@ -338,6 +338,16 @@ def nginx_tls_conf(opencode: bool, zcode: bool) -> str:
 _ZCODE_BUILD_DIR = Path(__file__).parent / "zcode_build"
 
 
+def _archive_member_name(rel: PurePath) -> str:
+    """Tar member name, always POSIX-separated.
+
+    tar paths use "/" only; str(WindowsPath) emits backslashes, which extract
+    as flat filenames (observed on a Windows host: build.sh arrived, the
+    whole packaging/ tree did not, and the build died at its tools-hash cat).
+    """
+    return rel.as_posix()
+
+
 def zcode_build_payload() -> str:
     """base64(gzip tar) of the zcode_build package-data tree.
 
@@ -356,7 +366,7 @@ def zcode_build_payload() -> str:
             rel = path.relative_to(_ZCODE_BUILD_DIR)
             if rel.parts[0] in ("README.md", "tmp", "regression"):
                 continue
-            info = tarfile.TarInfo(str(rel))
+            info = tarfile.TarInfo(_archive_member_name(rel))
             info.size = path.stat().st_size
             info.mode = 0o755 if path.name.endswith(".sh") else 0o644
             info.mtime = 0
